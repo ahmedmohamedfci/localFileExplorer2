@@ -104,7 +104,7 @@ export function FileFilterPane({
               onChange={(e) =>
                 onChange({ ...settings, discardPath: e.target.checked })
               }
-              title="When on: sort by file name so same names group across folders (also with Random). When off: group by parent folder, then by name within each folder."
+              title="When off: keep each folder together, then sort by the chosen field inside it (folder order stays path order). When on: sort the whole list by that field and ignore folders. With Random on, same file names cluster across folders."
             />
             Discard path
           </label>

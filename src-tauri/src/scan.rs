@@ -451,14 +451,7 @@ pub fn filter_and_sort_limited(
             }
         }
         field => {
-            out.sort_by(|a, b| {
-                let ord = compare_field(a, b, field, discard_path);
-                if desc {
-                    ord.reverse()
-                } else {
-                    ord
-                }
-            });
+            out.sort_by(|a, b| compare_field(a, b, field, discard_path, desc));
         }
     }
 
@@ -551,32 +544,57 @@ fn compare_field(
     b: &FileRecord,
     field: &str,
     discard_path: bool,
+    desc: bool,
 ) -> std::cmp::Ordering {
     match field {
-        "name" | "path" => compare_path_aware(&a.path, &b.path, discard_path),
-        "ext" => a
-            .ext
-            .to_lowercase()
-            .cmp(&b.ext.to_lowercase())
-            .then_with(|| compare_path_aware(&a.path, &b.path, discard_path)),
-        "sizeBytes" | "size" => a
-            .size_bytes
-            .cmp(&b.size_bytes)
-            .then_with(|| compare_path_aware(&a.path, &b.path, discard_path)),
-        "atime" => {
-            cmp_f64(a.atime, b.atime).then_with(|| compare_path_aware(&a.path, &b.path, discard_path))
+        "name" | "path" => apply_dir(compare_path_aware(&a.path, &b.path, discard_path), desc),
+        "ext" => compare_metric(a, b, discard_path, desc, |x, y| {
+            x.ext.to_lowercase().cmp(&y.ext.to_lowercase())
+        }),
+        "sizeBytes" | "size" => {
+            compare_metric(a, b, discard_path, desc, |x, y| x.size_bytes.cmp(&y.size_bytes))
         }
-        "mtime" => {
-            cmp_f64(a.mtime, b.mtime).then_with(|| compare_path_aware(&a.path, &b.path, discard_path))
+        "atime" => compare_metric(a, b, discard_path, desc, |x, y| cmp_f64(x.atime, y.atime)),
+        "mtime" => compare_metric(a, b, discard_path, desc, |x, y| cmp_f64(x.mtime, y.mtime)),
+        "birthtime" => {
+            compare_metric(a, b, discard_path, desc, |x, y| cmp_f64(x.birthtime, y.birthtime))
         }
-        "birthtime" => cmp_f64(a.birthtime, b.birthtime)
-            .then_with(|| compare_path_aware(&a.path, &b.path, discard_path)),
-        "durationMs" | "duration" => cmp_f64(a.duration_ms.unwrap_or(0.0), b.duration_ms.unwrap_or(0.0))
-            .then_with(|| compare_path_aware(&a.path, &b.path, discard_path)),
-        "indexedAt" => cmp_f64(a.indexed_at, b.indexed_at)
-            .then_with(|| compare_path_aware(&a.path, &b.path, discard_path)),
-        _ => compare_path_aware(&a.path, &b.path, discard_path),
+        "durationMs" | "duration" => compare_metric(a, b, discard_path, desc, |x, y| {
+            cmp_f64(x.duration_ms.unwrap_or(0.0), y.duration_ms.unwrap_or(0.0))
+        }),
+        "indexedAt" => {
+            compare_metric(a, b, discard_path, desc, |x, y| cmp_f64(x.indexed_at, y.indexed_at))
+        }
+        _ => apply_dir(compare_path_aware(&a.path, &b.path, discard_path), desc),
     }
+}
+
+fn apply_dir(ord: std::cmp::Ordering, desc: bool) -> std::cmp::Ordering {
+    if desc {
+        ord.reverse()
+    } else {
+        ord
+    }
+}
+
+/// Duration / size / date / ext sorts:
+/// - discard_path off → parent folder first (path order), then the field, then name/path
+/// - discard_path on → field across all folders, then name/path
+/// Folder order is never reversed; only the field follows asc/desc.
+fn compare_metric(
+    a: &FileRecord,
+    b: &FileRecord,
+    discard_path: bool,
+    desc: bool,
+    metric: impl Fn(&FileRecord, &FileRecord) -> std::cmp::Ordering,
+) -> std::cmp::Ordering {
+    if !discard_path {
+        let folders = compare_parents(&a.path, &b.path);
+        if folders != std::cmp::Ordering::Equal {
+            return folders;
+        }
+    }
+    apply_dir(metric(a, b), desc).then_with(|| compare_path_aware(&a.path, &b.path, discard_path))
 }
 
 /// Path-aware ordering used as primary for path/name sorts, or as a tiebreak:
@@ -637,5 +655,60 @@ fn file_name_of(path: &str) -> String {
 
 fn cmp_f64(a: f64, b: f64) -> std::cmp::Ordering {
     a.partial_cmp(&b).unwrap_or(std::cmp::Ordering::Equal)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rec(path: &str, duration_ms: f64) -> FileRecord {
+        FileRecord {
+            path: path.to_string(),
+            ext: ".mp4".into(),
+            size_bytes: 1,
+            atime: 0.0,
+            mtime: 0.0,
+            birthtime: 0.0,
+            duration_ms: Some(duration_ms),
+            indexed_at: 0.0,
+        }
+    }
+
+    fn sorted_paths(discard_path: bool, sort_dir: &str) -> Vec<String> {
+        let files = vec![
+            rec(r"x/y/z/a.mp4", 10.0),
+            rec(r"x/y/b.mp4", 30.0),
+            rec(r"x/y/a.mp4", 20.0),
+        ];
+        filter_and_sort_limited(files, &[], &[], "durationMs", sort_dir, discard_path, 0)
+            .unwrap()
+            .into_iter()
+            .map(|f| f.path)
+            .collect()
+    }
+
+    #[test]
+    fn duration_sort_groups_folders_when_discard_path_off() {
+        assert_eq!(
+            sorted_paths(false, "asc"),
+            vec!["x/y/a.mp4", "x/y/b.mp4", "x/y/z/a.mp4"]
+        );
+    }
+
+    #[test]
+    fn duration_sort_ignores_folders_when_discard_path_on() {
+        assert_eq!(
+            sorted_paths(true, "asc"),
+            vec!["x/y/z/a.mp4", "x/y/a.mp4", "x/y/b.mp4"]
+        );
+    }
+
+    #[test]
+    fn duration_desc_keeps_folder_order() {
+        assert_eq!(
+            sorted_paths(false, "desc"),
+            vec!["x/y/b.mp4", "x/y/a.mp4", "x/y/z/a.mp4"]
+        );
+    }
 }
 

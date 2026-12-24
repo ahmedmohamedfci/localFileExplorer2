@@ -35,9 +35,10 @@ export type AppSettings = {
   sortField: string;
   sortDir: "asc" | "desc";
   /**
-   * When true, path is ignored for ordering so same file names group together.
-   * When false, path is primary (or the path tiebreak) so each directory’s files
-   * stay together, ordered by name within the folder.
+   * When true, folders are ignored: the list is ordered by the chosen sort field
+   * across all paths (same names cluster when the field ties, and with Random).
+   * When false, files stay grouped by immediate parent folder (path order), then
+   * sorted by the chosen field inside each folder.
    * Applies to every sort field.
    */
   discardPath: boolean;

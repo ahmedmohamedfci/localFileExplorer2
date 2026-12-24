@@ -14,10 +14,7 @@ export function sortFileRecords(
   }
 
   const desc = sortDir === "desc";
-  out.sort((a, b) => {
-    const ord = compare(a, b, sortField, discardPath);
-    return desc ? -ord : ord;
-  });
+  out.sort((a, b) => compare(a, b, sortField, discardPath, desc));
   return out;
 }
 
@@ -112,36 +109,62 @@ export function comparePathAware(
   );
 }
 
+function applyDir(ord: number, desc: boolean): number {
+  return desc ? -ord : ord;
+}
+
+/**
+ * Duration / size / date / ext sorts:
+ * - discardPath off → parent folder first (path order), then the field, then name/path
+ * - discardPath on → field across all folders, then name/path
+ * Folder order is never reversed; only the field follows asc/desc.
+ */
+function compareMetric(
+  a: FileRecord,
+  b: FileRecord,
+  discardPath: boolean,
+  desc: boolean,
+  metric: number,
+): number {
+  if (!discardPath) {
+    const folders = compareParents(a.path, b.path);
+    if (folders !== 0) return folders;
+  }
+  return applyDir(metric, desc) || comparePathAware(a.path, b.path, discardPath);
+}
+
 function compare(
   a: FileRecord,
   b: FileRecord,
   field: string,
   discardPath: boolean,
+  desc: boolean,
 ): number {
   switch (field) {
     case "name":
     case "path":
-      return comparePathAware(a.path, b.path, discardPath);
+      return applyDir(comparePathAware(a.path, b.path, discardPath), desc);
     case "ext": {
       const ae = a.ext.toLowerCase();
       const be = b.ext.toLowerCase();
-      return (ae < be ? -1 : ae > be ? 1 : 0) || comparePathAware(a.path, b.path, discardPath);
+      const metric = ae < be ? -1 : ae > be ? 1 : 0;
+      return compareMetric(a, b, discardPath, desc, metric);
     }
     case "sizeBytes":
-      return a.sizeBytes - b.sizeBytes || comparePathAware(a.path, b.path, discardPath);
+      return compareMetric(a, b, discardPath, desc, a.sizeBytes - b.sizeBytes);
     case "durationMs": {
       const ad = a.durationMs ?? 0;
       const bd = b.durationMs ?? 0;
-      return ad - bd || comparePathAware(a.path, b.path, discardPath);
+      return compareMetric(a, b, discardPath, desc, ad - bd);
     }
     case "mtime":
     case "atime":
     case "birthtime":
     case "indexedAt": {
       const key = field as "mtime" | "atime" | "birthtime" | "indexedAt";
-      return a[key] - b[key] || comparePathAware(a.path, b.path, discardPath);
+      return compareMetric(a, b, discardPath, desc, a[key] - b[key]);
     }
     default:
-      return comparePathAware(a.path, b.path, discardPath);
+      return applyDir(comparePathAware(a.path, b.path, discardPath), desc);
   }
 }
