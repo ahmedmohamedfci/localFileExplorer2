@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use crate::models::{AppError, AppResult, PlaylistItem};
-use crate::paths::playlist_path;
+use crate::paths::{path_to_string, playlist_path};
 
 pub fn clear_playlist() -> AppResult<()> {
     let path = playlist_path()?;
@@ -68,8 +68,7 @@ pub fn reveal_in_folder(path: &str) -> AppResult<()> {
 
     #[cfg(target_os = "windows")]
     {
-        Command::new("explorer")
-            .arg(format!("/select,{}", p.to_string_lossy()))
+        explorer_select_command(&p)?
             .spawn()
             .map_err(|e| AppError::Message(format!("Failed to open file location: {e}")))?;
         return Ok(());
@@ -95,6 +94,34 @@ pub fn reveal_in_folder(path: &str) -> AppResult<()> {
     }
 }
 
+/// Explorer expects `/select,"C:\folder\file.ext"`. Rust `Command::arg` quotes the
+/// whole `/select,path` token when the path has a space, and Explorer then opens
+/// Documents instead of the file's folder.
+#[cfg(target_os = "windows")]
+fn explorer_select_command(path: &std::path::Path) -> AppResult<Command> {
+    use std::ffi::OsString;
+    use std::os::windows::process::CommandExt;
+
+    let win_path = path_to_string(path);
+    if win_path.contains('"') {
+        return Err(AppError::Message(
+            "Path contains a quote and cannot be shown in Explorer".into(),
+        ));
+    }
+
+    let mut quoted = OsString::from("\"");
+    quoted.push(&win_path);
+    quoted.push("\"");
+
+    let explorer = std::env::var_os("SystemRoot")
+        .map(|root| PathBuf::from(root).join("explorer.exe"))
+        .unwrap_or_else(|| PathBuf::from("explorer.exe"));
+
+    let mut command = Command::new(explorer);
+    command.arg("/select,").raw_arg(quoted);
+    Ok(command)
+}
+
 fn open_with_mpc(playlist: &PathBuf) -> AppResult<()> {
     let candidates = [
         "mpc-hc64.exe",
@@ -116,4 +143,27 @@ fn open_with_mpc(playlist: &PathBuf) -> AppResult<()> {
 
     // Fall back to OS association for .mpcpl
     open_path(&playlist.to_string_lossy())
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn explorer_select_quotes_only_the_path() {
+        let path = Path::new(r"D:\Media Library\Show, 2024\clip one.mp4");
+        let command = explorer_select_command(path).unwrap();
+        let args: Vec<String> = command
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            vec![
+                "/select,".to_string(),
+                r#""D:\Media Library\Show, 2024\clip one.mp4""#.to_string(),
+            ]
+        );
+    }
 }
